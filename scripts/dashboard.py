@@ -3,6 +3,8 @@ import json
 import math
 import os
 import random
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -11,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Europe/Lisbon")
 API = "https://api.github.com/graphql"
+RETRY_STATUS = {502, 503, 504}
+RETRY_WAITS = (5, 15)
 MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
 FONT = "'JetBrains Mono','SF Mono',SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace"
 
@@ -48,6 +52,24 @@ class Activity:
     today: date
 
 
+def temporary(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in RETRY_STATUS
+    return isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
+
+
+def send(req):
+    for wait in (*RETRY_WAITS, None):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.load(resp)
+        except (urllib.error.URLError, TimeoutError) as error:
+            if wait is None or not temporary(error):
+                raise
+            print(f"GitHub indisponível ({error}); nova tentativa em {wait} s", flush=True)
+            time.sleep(wait)
+
+
 def graphql(query, variables, token):
     body = json.dumps({"query": query, "variables": variables}).encode()
     req = urllib.request.Request(API, data=body, headers={
@@ -55,8 +77,7 @@ def graphql(query, variables, token):
         "Content-Type": "application/json",
         "User-Agent": "ndnrs-dashboard",
     })
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        payload = json.load(resp)
+    payload = send(req)
     if payload.get("errors"):
         raise RuntimeError(payload["errors"])
     return payload["data"]
